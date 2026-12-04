@@ -19,8 +19,66 @@ typedef struct{
 transfer_data *message; 
 
 
+/* Not the way to do it. */
+
+struct tg_Protocol {
+  u_int32_t exp_id;// Experiment ID
+  u_int32_t run_id;// Run ID
+  u_int32_t key_id;// Key ID
+  u_int32_t counter;// Packet Counter
+  u_int64_t starttime;// Start of packet transmission time, comes with packet.counter+1
+  u_int64_t stoptime;// Stopt of packet transmission time,  comes with packet.counter+1
+  struct timeval depttime; // Departure time. 
+  u_int64_t recvstarttime; // Receive start and stop time, recorded at receiver.
+  u_int64_t recvstoptime; // Receive start and stop time, recorded at receiver.
+  struct timeval recvtime;// Receive time
+  // After this comes the payload. 
+};
+
+static void print_tg(FILE* dst, const struct tg_Protocol* ptr, bool compact ){  
+  struct tg_Protocol h = *(const struct tg_Protocol*)ptr;
+  
+ 
+  fprintf(dst, "TG ");
+  fprintf(dst, "%d:%d:%d:%d ",ntohl(h.exp_id),ntohl(h.run_id),ntohl(h.key_id),ntohl(h.counter));   
+ 
+  
+}
+
 
 static void print_tcp(FILE* dst, const struct ip* ip, const struct tcphdr* tcp, bool compact ){
+  if(!compact){
+    fprintf(dst, "TCP(%0x) ", ntohs(ip->ip_len) - 4*tcp->doff - 4*ip->ip_hl);
+  } else {
+    fprintf(dst, "TCP(HDR[%d]DATA[%0x]) \t [",4*tcp->doff, ntohs(ip->ip_len) - 4*tcp->doff - 4*ip->ip_hl);
+    if(tcp->syn) {
+      fprintf(dst, "S");
+    }
+    if(tcp->fin) {
+      fprintf(dst, "F");
+    }
+    if(tcp->ack) {
+      fprintf(dst, "A");
+    }
+    if(tcp->psh) {
+      fprintf(dst, "P");
+	}
+    if(tcp->urg) {
+      fprintf(dst, "U");
+    }
+    if(tcp->rst) {
+      fprintf(dst, "R");
+    }
+    fprintf(dst,"] ");
+  }
+  fprintf(dst, " %s:%d ",inet_ntoa(ip->ip_src),(u_int16_t)ntohs(tcp->source));
+  fprintf(dst, " %s:%d ",inet_ntoa(ip->ip_dst),(u_int16_t)ntohs(tcp->dest));
+}
+
+static void print_tcp_ip(FILE* dst, const struct ip* ip, bool compact ){
+
+  const struct tcphdr* tcp = (const struct tcphdr *)((const uint8_t *)ip + (size_t)4*ip->ip_hl); 
+
   if(!compact){
     fprintf(dst, "TCP(%0x) ", ntohs(ip->ip_len) - 4*tcp->doff - 4*ip->ip_hl);
   } else {
@@ -74,6 +132,36 @@ static void print_udp(FILE* dst, const struct ip* ip, const struct udphdr* udp, 
   }
 
 }
+
+
+static void print_udp_ip(FILE* dst, const struct ip* ip, bool compact){
+
+  const struct udphdr* udp = (const struct udphdr *)((const uint8_t *)ip + (size_t)4*ip->ip_hl); 
+  if(!compact){
+    fprintf(dst, "UDP[%d] %s:%d ",(u_int16_t)(ntohs(udp->len)-8),inet_ntoa(ip->ip_src),(u_int16_t)ntohs(udp->source));
+  } else {    
+    fprintf(dst, "UDP(HDR[8]DATA[%d])\t %s:%d ",(u_int16_t)(ntohs(udp->len)-8),inet_ntoa(ip->ip_src),(u_int16_t)ntohs(udp->source));
+  }
+  fprintf(dst, " %s:%d", inet_ntoa(ip->ip_dst),(u_int16_t)ntohs(udp->dest));
+
+  if ( ((u_int16_t)ntohs(udp->dest)>1499  && (u_int16_t)ntohs(udp->dest)<1511) 
+       || 
+       ((u_int16_t)ntohs(udp->source)>1499  && (u_int16_t)ntohs(udp->source)<1511)
+     ) {
+    fprintf(dst," tg ");
+
+    const void* payload=(const char*)udp+sizeof(struct udphdr);
+    //const void* payload2=(const char*)udp;
+  
+    message=(transfer_data*)payload;
+    fprintf(dst," %u:%u:%u:%u  ", ntohl(message->exp_id),ntohl(message->run_id),ntohl(message->key_id), ntohl(message->counter)); 
+    //    fprintf(dst," %u:%u:%u;%u  %p | %p <> %d ", ntohl(message->exp_id),ntohl(message->run_id),ntohl(message->key_id), ntohl(message->counter),payload,payload2, ntohs(udp->len) );
+     
+  }
+
+}
+
+
 
 static void print_icmp(FILE* dst, const struct ip* ip, const struct icmphdr* icmp, bool compact){
   if(!compact) {
@@ -157,54 +245,67 @@ static void print_eth(FILE* dst, const struct ethhdr* eth,bool compact){
 	void* payload = ((char*)eth) + sizeof(struct ethhdr);
 	uint16_t h_proto = ntohs(eth->h_proto);
 	uint16_t vlan_tci;
+	uint16_t QinQ_depth=0;
 
  begin:
 
 	if(h_proto<0x05DC){
-		fprintf(dst, "IEEE802.3 ");
-		fprintf(dst, "  %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
-		        eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
-		        eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
-		print_ieee8023(dst,(struct llc_pdu_sn*)payload);
+	  if (compact){
+	    fprintf(dst, "IEEE802.3 ");
+	    fprintf(dst, "  %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
+		    eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
+		    eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
+	    print_ieee8023(dst,(struct llc_pdu_sn*)payload);
+	  }
 	} else {
 		switch ( h_proto ){
-		case ETHERTYPE_VLAN:
-			vlan_tci = ((uint16_t*)payload)[0];
-			h_proto = ntohs(((uint16_t*)payload)[0]);
-			payload = ((char*)eth) + sizeof(struct ethhdr);
-			fprintf(dst, "802.1Q vlan# %d: ", 0x0FFF&ntohs(vlan_tci));
-			goto begin;
+		case ETHERTYPE_VLAN: /* 0x8100, 802.1Q */
+		case 0x88A8:         /* 802.1ad (QinQ outer tag) */
+		case 0x9100:         /* legacy QinQ outer tag */
+		  if ( QinQ_depth >= 8 ){ /* guard against malformed frames */
+		    fprintf(dst, "VLAN stack too deep ");
+		    break;
+		  }
+		  /* tag layout: TCI(2) followed by the inner EtherType(2) */
+		  vlan_tci = ntohs(((uint16_t*)payload)[0]);
+		  if (compact) {
+		    fprintf(dst, "%s vlan# %d: ", h_proto == 0x88A8 ? "802.1ad" : "802.1Q", 0x0FFF & vlan_tci);
+		  }
+		  h_proto = ntohs(((uint16_t*)payload)[1]);
+		  payload = ((char*)payload) + 4;
+		  QinQ_depth++;
+		  goto begin;
 
 		case ETHERTYPE_IP:
 		  print_ipv4(dst, (struct ip*)payload,compact);
-			break;
+		  break;
 
 		case ETHERTYPE_IPV6:
-			printf("IPv6 ");
-			break;
+		  printf("IPv6 ");
+		  break;
 
 		case ETHERTYPE_ARP:
-			printf("arp ");
-			break;
+		  printf("arp ");
+		  break;
 
 		case 0x0810:
-			fprintf(dst, "MP packet ");
-			break;
-
+		  fprintf(dst, "MP packet ");
+		  break;
+		  
 		case STPBRIDGES:
-			fprintf(dst, "STP(0x%04x): (spanning-tree for bridges) ", h_proto);
-			break;
-
+		  fprintf(dst, "STP(0x%04x): (spanning-tree for bridges) ", h_proto);
+		  break;
+		  
 		case CDPVTP:
-			fprintf(dst, "CDP(0x%04x): (CISCO Discovery Protocol) ", h_proto);
-			break;
-
+		  fprintf(dst, "CDP(0x%04x): (CISCO Discovery Protocol) ", h_proto);
+		  break;
+		  
 		default:
-			fprintf(dst, "Unknown ethernet protocol (0x%04x),  ", h_proto);
-			fprintf(dst, " %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
-			        eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
-			        eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
-			break;
+		  fprintf(dst, "Unknown ethernet protocol (0x%04x),  ", h_proto);
+		  fprintf(dst, " %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
+			  eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
+			  eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
+		  break;
 		}
 	}
 }
