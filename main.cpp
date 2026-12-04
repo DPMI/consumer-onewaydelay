@@ -191,7 +191,7 @@ static bool packet_sort(const packet_data& a, const packet_data& b) {
     return timecmp(&a.timestamp, &b.timestamp) == -1;
 }
 
-static void printPkt(packet_id& pkt, const struct cap_header* cp, bool compact, size_t offset, bool tcp, bool udp){
+static void printPkt(packet_id& pkt, const struct cap_header* cp, bool compact, size_t offset, size_t l3, bool tcp, bool udp){
   if (compact) {
     fprintf(stdout, "%d (%ld) ", pkt.seq, offset);
   } else {
@@ -211,41 +211,33 @@ static void printPkt(packet_id& pkt, const struct cap_header* cp, bool compact, 
   }
   
   if (printpkt){
-    printf("-[PrintPkt] ");
     if (compact){
       fprintf(stdout, " LINK(%4d) CAPLEN(%4d):", cp->len, cp->caplen);
     }
-    fprintf(stdout," (%d) ", base_layer);
+    fprintf(stdout," ");
     switch(base_layer){
-    case BASE_PAYLOAD:
-      /* TBD*/
-      printf(" [base_payload] ");
-      if (verbose) {
-	fprintf(stdout, "|TBD, offset = %ld| ", offset);
-      }
-      /* Add logic to identify what payload */
-      print_tg(stdout, (const struct tg_Protocol*)((const uint8_t *)cp->payload+offset), compact);
+    case BASE_PAYLOAD: {
+      const size_t caplen = (size_t)cp->caplen;
+      const size_t avail = caplen > offset ? caplen - offset : 0;
+      print_payload(stdout, (const uint8_t *)cp->payload + offset, avail, compact);
       break;
+    }
       
     case BASE_TRANSPORT:
-      printf(" [base_transport] ");
-      if (tcp) print_tcp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+offset), compact);
-      if (udp) print_udp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+offset), compact);
+      /* print_*_ip() start from the IP header */
+      if (tcp) print_tcp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
+      if (udp) print_udp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
       break;
       
     case BASE_NETWORK:
-      printf(" [base_network] ");
-      print_ipv4(stdout, (const ip*)(cp->ethhdr+offset), compact);
+      print_ipv4(stdout, (const ip*)((const uint8_t *)cp->payload+offset), compact);
       break;
       
     case BASE_FRAME:
     default:
-      printf(" [base_frame|default] ");
       print_eth(stdout, cp->ethhdr, compact);
       break;
     } 
-  } else {
-    printf("-[No print] ");
   }
   fprintf(stdout, "\n");
 }
@@ -307,15 +299,17 @@ static void compute_layer_offsets(const struct cap_header* cp,
 
         // TCP
         if (proto == IPPROTO_TCP) {
+            tcp = true;
             if (caplen < l4 + sizeof(struct tcphdr)) { l7 = l4; return; }
-            const uint8_t* tcp = frame + l4;
-            uint8_t data_off = (uint8_t)((tcp[12] >> 4) & 0x0F);
+            const uint8_t* th = frame + l4;
+            uint8_t data_off = (uint8_t)((th[12] >> 4) & 0x0F);
             size_t tcphdr_len = (size_t)data_off * 4;
             if (data_off < 5 || caplen < l4 + tcphdr_len) { l7 = l4; return; }
             l7 = l4 + tcphdr_len;
         }
         // UDP
         else if (proto == IPPROTO_UDP) {
+            udp = true;
             if (caplen < l4 + 8) { l7 = l4; return; }
             l7 = l4 + 8;
         }
@@ -344,8 +338,8 @@ static void compute_layer_offsets(const struct cap_header* cp,
                 l7 = l4; 
                 return; 
             }
-            const uint8_t* tcp = frame + l4;
-            uint8_t data_off = (uint8_t)((tcp[12] >> 4) & 0x0F);
+            const uint8_t* th = frame + l4;
+            uint8_t data_off = (uint8_t)((th[12] >> 4) & 0x0F);
             size_t tcphdr_len = (size_t)data_off * 4;
             if (data_off < 5 || caplen < l4 + tcphdr_len) { 
                 l7 = l4; 
@@ -683,6 +677,7 @@ int main(int argc, char* argv[]){
         }
     }
     uint64_t matched = 0;
+    uint64_t completed = 0; /* packets seen at all locations, for -b */
 
 
     do {
@@ -795,24 +790,23 @@ int main(int argc, char* argv[]){
 	}
 	switch(base_layer){
 	case BASE_PAYLOAD:
-	  /* TBD */
 	  applied_offset=l7;
 	  break;
 	  
 	case BASE_TRANSPORT:
-	  if (tcp) print_tcp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
-	  if (udp) print_udp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
+	  if (verbose && tcp) print_tcp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
+	  if (verbose && udp) print_udp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
 	  applied_offset=l4;
 	  break;
 	  
 	case BASE_NETWORK:
-	  print_ipv4(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
+	  if (verbose) print_ipv4(stdout, (const ip*)((const uint8_t *)cp->payload+l3), compact);
 	  applied_offset=l3;
 	  break;
 	  
 	case BASE_FRAME:
 	default:
-	  print_eth(stdout, cp->ethhdr, compact);
+	  if (verbose) print_eth(stdout, cp->ethhdr, compact);
 	  applied_offset=l2;
 	  
 	  break;
@@ -842,12 +836,10 @@ int main(int argc, char* argv[]){
                 if(verbose) {
                     fprintf(stdout,"matched = %d id = %d batchSize = %d \n",(int)matched, id.seq, batchSize);
                 }
-                if (batchSize>0) {
-                    if ( id.seq > batchSize ){
-                        running=false;
-                    }
+                if ( batchSize > 0 && ++completed >= batchSize ){
+                    running = false;
                 }
-                printPkt(id, cp, compact, applied_offset, tcp, udp);
+                printPkt(id, cp, compact, applied_offset, l3, tcp, udp);
                 table.erase(it);
             }
         } else { /* no match */

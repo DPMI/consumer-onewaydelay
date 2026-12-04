@@ -4,6 +4,7 @@
 #include <netinet/ip_icmp.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
+#include <string.h>
 
 typedef struct{
   u_int32_t exp_id;
@@ -35,14 +36,33 @@ struct tg_Protocol {
   // After this comes the payload. 
 };
 
-static void print_tg(FILE* dst, const struct tg_Protocol* ptr, bool compact ){  
-  struct tg_Protocol h = *(const struct tg_Protocol*)ptr;
-  
- 
-  fprintf(dst, "TG ");
-  fprintf(dst, "%d:%d:%d:%d ",ntohl(h.exp_id),ntohl(h.run_id),ntohl(h.key_id),ntohl(h.counter));   
- 
-  
+/* Linux kernel packet generator (pktgen) header, see net/core/pktgen.c */
+#define PKTGEN_MAGIC 0xbe9be955
+struct pktgen_hdr {
+  u_int32_t pgh_magic;
+  u_int32_t seq_num;
+  u_int32_t tv_sec;
+  u_int32_t tv_usec;
+};
+
+/* Decode an application payload of len captured bytes.
+ * pktgen is identified by its magic; anything else is assumed to be TG,
+ * which has no magic of its own. */
+static void print_payload(FILE* dst, const uint8_t* data, size_t len, bool compact){
+  (void)compact;
+  u_int32_t w[4]; /* the first four 32-bit words, in network order */
+  if ( len < sizeof(w) ){
+    fprintf(dst, "PAYLOAD[%zu] ", len);
+    return;
+  }
+  memcpy(w, data, sizeof(w)); /* payload may be unaligned */
+
+  if ( ntohl(w[0]) == PKTGEN_MAGIC ){
+    fprintf(dst, "PKTGEN seq=%u tx=%u.%06u ", ntohl(w[1]), ntohl(w[2]), ntohl(w[3]));
+  } else {
+    /* TG: exp_id, run_id, key_id, counter */
+    fprintf(dst, "TG %u:%u:%u:%u ", ntohl(w[0]), ntohl(w[1]), ntohl(w[2]), ntohl(w[3]));
+  }
 }
 
 
