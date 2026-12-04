@@ -211,13 +211,15 @@ static void printPkt(packet_id& pkt, const struct cap_header* cp, bool compact, 
   }
   
   if (printpkt){
+    printf("-[PrintPkt] ");
     if (compact){
       fprintf(stdout, " LINK(%4d) CAPLEN(%4d):", cp->len, cp->caplen);
     }
-    fprintf(stdout," ");
+    fprintf(stdout," (%d) ", base_layer);
     switch(base_layer){
     case BASE_PAYLOAD:
       /* TBD*/
+      printf(" [base_payload] ");
       if (verbose) {
 	fprintf(stdout, "|TBD, offset = %ld| ", offset);
       }
@@ -226,19 +228,24 @@ static void printPkt(packet_id& pkt, const struct cap_header* cp, bool compact, 
       break;
       
     case BASE_TRANSPORT:
+      printf(" [base_transport] ");
       if (tcp) print_tcp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+offset), compact);
       if (udp) print_udp_ip(stdout, (const ip*)((const uint8_t *)cp->payload+offset), compact);
       break;
       
     case BASE_NETWORK:
+      printf(" [base_network] ");
       print_ipv4(stdout, (const ip*)(cp->ethhdr+offset), compact);
       break;
       
     case BASE_FRAME:
     default:
+      printf(" [base_frame|default] ");
       print_eth(stdout, cp->ethhdr, compact);
       break;
     } 
+  } else {
+    printf("-[No print] ");
   }
   fprintf(stdout, "\n");
 }
@@ -627,7 +634,7 @@ int main(int argc, char* argv[]){
 
     if ( num_locations < 2 ){
         fprintf(stderr, "%s: need at least 2 expected points, use -p to specify.\n", program_name);
-    //	exit(1);
+        exit(1);
     }
 
     if (base == NULL) {
