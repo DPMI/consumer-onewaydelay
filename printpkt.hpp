@@ -245,6 +245,7 @@ static void print_eth(FILE* dst, const struct ethhdr* eth,bool compact){
 	void* payload = ((char*)eth) + sizeof(struct ethhdr);
 	uint16_t h_proto = ntohs(eth->h_proto);
 	uint16_t vlan_tci;
+	uint16_t QinQ_depth=0;
 
  begin:
 
@@ -258,45 +259,53 @@ static void print_eth(FILE* dst, const struct ethhdr* eth,bool compact){
 	  }
 	} else {
 		switch ( h_proto ){
-		case ETHERTYPE_VLAN:
-			vlan_tci = ((uint16_t*)payload)[0];
-			h_proto = ntohs(((uint16_t*)payload)[0]);
-			payload = ((char*)eth) + sizeof(struct ethhdr);
-			if (compact) {
-			  fprintf(dst, "802.1Q vlan# %d: ", 0x0FFF&ntohs(vlan_tci));
-			}
-			goto begin;
+		case ETHERTYPE_VLAN: /* 0x8100, 802.1Q */
+		case 0x88A8:         /* 802.1ad (QinQ outer tag) */
+		case 0x9100:         /* legacy QinQ outer tag */
+		  if ( QinQ_depth >= 8 ){ /* guard against malformed frames */
+		    fprintf(dst, "VLAN stack too deep ");
+		    break;
+		  }
+		  /* tag layout: TCI(2) followed by the inner EtherType(2) */
+		  vlan_tci = ntohs(((uint16_t*)payload)[0]);
+		  if (compact) {
+		    fprintf(dst, "%s vlan# %d: ", h_proto == 0x88A8 ? "802.1ad" : "802.1Q", 0x0FFF & vlan_tci);
+		  }
+		  h_proto = ntohs(((uint16_t*)payload)[1]);
+		  payload = ((char*)payload) + 4;
+		  QinQ_depth++;
+		  goto begin;
 
 		case ETHERTYPE_IP:
 		  print_ipv4(dst, (struct ip*)payload,compact);
-			break;
+		  break;
 
 		case ETHERTYPE_IPV6:
-			printf("IPv6 ");
-			break;
+		  printf("IPv6 ");
+		  break;
 
 		case ETHERTYPE_ARP:
-			printf("arp ");
-			break;
+		  printf("arp ");
+		  break;
 
 		case 0x0810:
-			fprintf(dst, "MP packet ");
-			break;
-
+		  fprintf(dst, "MP packet ");
+		  break;
+		  
 		case STPBRIDGES:
-			fprintf(dst, "STP(0x%04x): (spanning-tree for bridges) ", h_proto);
-			break;
-
+		  fprintf(dst, "STP(0x%04x): (spanning-tree for bridges) ", h_proto);
+		  break;
+		  
 		case CDPVTP:
-			fprintf(dst, "CDP(0x%04x): (CISCO Discovery Protocol) ", h_proto);
-			break;
-
+		  fprintf(dst, "CDP(0x%04x): (CISCO Discovery Protocol) ", h_proto);
+		  break;
+		  
 		default:
-			fprintf(dst, "Unknown ethernet protocol (0x%04x),  ", h_proto);
-			fprintf(dst, " %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
-			        eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
-			        eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
-			break;
+		  fprintf(dst, "Unknown ethernet protocol (0x%04x),  ", h_proto);
+		  fprintf(dst, " %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x ",
+			  eth->h_source[0],eth->h_source[1],eth->h_source[2],eth->h_source[3],eth->h_source[4],eth->h_source[5],
+			  eth->h_dest[0],  eth->h_dest[1],  eth->h_dest[2],  eth->h_dest[3],  eth->h_dest[4],  eth->h_dest[5]);
+		  break;
 		}
 	}
 }
